@@ -146,17 +146,29 @@ on both Spark 3.x and 4.0, rather than cross-building:
 - `SNSSinkDataWriterFactoryTest` — verify `AmazonSNS` client/endpoint resolution
   (region vs endpoint config).
 
-**Integration (Docker / Testcontainers, all three Spark versions):**
+**Integration (Docker / Testcontainers):**
 
-- New `SnsSparkIntegrationTest` base class plus `Spark3_3_2` / `Spark3_5_1` / `Spark4_0_0`
-  subclasses, mirroring the SQS integration-test pattern (one subclass per `bitnami/spark` image).
-  **No `Spark3_1_2` subclass for SNS** — the modern write API the SNS sink uses does not exist on
-  the Spark 3.1.x runtime (see §7), so SNS targets Spark 3.2+.
-- **Spark 4.0 coverage** — add a `Spark4_0_0IntegrationTest` subclass to **both** the SQS base
-  (giving SQS four subclasses: 3.1.2 / 3.3.2 / 3.5.1 / 4.0.0) and the SNS base (giving SNS three:
-  3.3.2 / 3.5.1 / 4.0.0), using a `bitnami/spark:4.0.x` image (runs Scala 2.13 on Java 17). These
-  tests are the actual proof that the single Java-8 artifact works on the 4.0 runtime, and the SQS
-  one reveals whether the SQS sink's deprecated `buildForBatch()` still functions on 4.0 (see §7).
+> **Image-source change (2026-06-09):** The `bitnami/spark` Docker Hub images the original SQS
+> tests depended on were removed in Bitnami's 2025 Docker Hub migration (`bitnami/spark` now has
+> 0 tags; images live under `bitnamilegacy/*` or a paid catalog). Per decision, **both** suites
+> standardize on the official **`apache/spark`** images. `apache/spark` only publishes **3.4.0+**,
+> so the test matrix becomes **{3.4.4, 3.5.1, 4.0.0}** for both SQS and SNS — Spark **3.1.2 and
+> 3.3.2 are dropped** (no such `apache/spark` tags). This reduces the SQS sink's *tested* floor
+> (it still targets 3.1.x in principle). apache/spark differs from bitnami: user `spark` (UID 185),
+> `SPARK_HOME=/opt/spark`, `spark-submit` at `/opt/spark/bin/spark-submit` (not on `PATH`),
+> entrypoint `/opt/entrypoint.sh`. The harness keeps the container alive with `withCommand("sleep",
+> "infinity")`, stages resources/jars under `/tmp/`, sets `AWS_ACCESS_KEY_ID` /
+> `AWS_SECRET_ACCESS_KEY` / `AWS_REGION`, and invokes the full `spark-submit` path.
+
+- New `SnsSparkIntegrationTest` base class plus `SnsSpark3_4_4` / `SnsSpark3_5_1` / `SnsSpark4_0_0`
+  subclasses (one per `apache/spark` image). SNS targets Spark 3.2+ (modern write API, see §7);
+  3.4.4 is the lowest `apache/spark` tag and comfortably exceeds that floor.
+- **SQS suite** is migrated to the same `apache/spark` images: base `SparkIntegrationTest` reworked
+  for apache/spark conventions, subclasses become `Spark3_4_4` / `Spark3_5_1` / `Spark4_0_0`.
+- **Spark 4.0 coverage** — the `Spark4_0_0`/`SnsSpark4_0_0` subclasses use `apache/spark:4.0.0`
+  (Scala 2.13 on Java 17); they are the proof that the single Java-8 artifact works on the 4.0
+  runtime, and the SQS one reveals whether the SQS sink's deprecated `buildForBatch()` still
+  functions on 4.0 (see §7).
 - LocalStack started with `SNS` + `SQS`. Verification pattern: create an SNS topic, subscribe an
   SQS queue to it with raw message delivery, run the PySpark job, then read the queue to assert
   what arrived (body, attributes, FIFO group/dedup).
@@ -199,8 +211,9 @@ evidence demands it.
 
 ## Open Questions
 
-- **Exact `bitnami/spark` 4.0 image tag** to pin for the integration test (e.g. `4.0.0` vs a
-  patch release). To be confirmed against available tags at implementation time.
+- ~~Exact `bitnami/spark` 4.0 image tag~~ — **Resolved:** `bitnami/spark` images were removed from
+  Docker Hub (2025 Bitnami migration). Both suites now use `apache/spark:{3.4.4, 3.5.1, 4.0.0}`
+  (see §5). `apache/spark:4.0.0` exists and is used for the 4.0 tests.
 - **Does the SQS sink's `buildForBatch()` still work on Spark 4.0?** Resolved empirically by the
   Spark 4.0 SQS integration test; drives whether §7's conditional migration is needed.
 - **AWS SDK v1 `1.12.x` under Java 17** — confirm the SDK jars load and run without
