@@ -1,1 +1,2 @@
 com.fabiogouw.spark.awsmessaging.sqs.SQSSinkProvider
+com.fabiogouw.spark.awsmessaging.sns.SNSSinkProvider
