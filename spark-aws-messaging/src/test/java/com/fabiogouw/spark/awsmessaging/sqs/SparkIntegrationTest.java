@@ -28,8 +28,8 @@ public abstract class SparkIntegrationTest {
 
     private static final Network network = Network.newNetwork();
     private static final String libSparkAWSMessaging = "spark-aws-messaging-1.1.1.jar";
-    private static final String libAWSJavaSdkCore = "aws-java-sdk-core-1.12.13.jar";
-    private static final String libAWSJavaSdkSqs = "aws-java-sdk-sqs-1.12.13.jar";
+    private static final String libAWSJavaSdkCore = "aws-java-sdk-core-1.12.470.jar";
+    private static final String libAWSJavaSdkSqs = "aws-java-sdk-sqs-1.12.470.jar";
 
     @Container
     private final GenericContainer spark;
@@ -39,15 +39,17 @@ public abstract class SparkIntegrationTest {
 
     public SparkIntegrationTest(String sparkImage) {
         spark = new GenericContainer(DockerImageName.parse(sparkImage))
-                .withCopyFileToContainer(MountableFile.forHostPath("build/resources/test/.", 0777), "/home/")
-                .withCopyFileToContainer(MountableFile.forHostPath("build/libs/" + libSparkAWSMessaging, 0445), "/home/")
-                .withCopyFileToContainer(MountableFile.forHostPath("build/libs/deps/" + libAWSJavaSdkCore, 0445), "/home/")
-                .withCopyFileToContainer(MountableFile.forHostPath("build/libs/deps/" + libAWSJavaSdkSqs, 0445), "/home/")
+                .withCopyFileToContainer(MountableFile.forHostPath("build/resources/test/.", 0777), "/tmp/")
+                .withCopyFileToContainer(MountableFile.forHostPath("build/libs/" + libSparkAWSMessaging, 0555), "/tmp/")
+                .withCopyFileToContainer(MountableFile.forHostPath("build/libs/deps/" + libAWSJavaSdkCore, 0555), "/tmp/")
+                .withCopyFileToContainer(MountableFile.forHostPath("build/libs/deps/" + libAWSJavaSdkSqs, 0555), "/tmp/")
                 .withNetwork(network)
                 .withEnv("AWS_ACCESS_KEY_ID", "test")
-                .withEnv("AWS_SECRET_KEY", "test")
-                .withEnv("SPARK_MODE", "master");
-        localstack = new LocalStackContainer(DockerImageName.parse("localstack/localstack:latest"))
+                .withEnv("AWS_SECRET_ACCESS_KEY", "test")
+                .withEnv("AWS_REGION", "us-east-1")
+                .withEnv("HOME", "/tmp")
+                .withCommand("sleep", "infinity");
+        localstack = new LocalStackContainer(DockerImageName.parse("localstack/localstack:3.4.0"))
                 .withNetwork(network)
                 .withNetworkAliases("localstack")
                 .withEnv("SQS_ENDPOINT_STRATEGY", "off")
@@ -79,9 +81,9 @@ public abstract class SparkIntegrationTest {
     }
 
     private ExecResult execSparkJob(String script, String... args) throws IOException, InterruptedException {
-        String[] command = ArrayUtils.addAll(new String[] {"spark-submit",
+        String[] command = ArrayUtils.addAll(new String[] {"/opt/spark/bin/spark-submit",
                 "--jars",
-                "/home/" + libSparkAWSMessaging + ",/home/" + libAWSJavaSdkCore + ",/home/" + libAWSJavaSdkSqs,
+                "/tmp/" + libSparkAWSMessaging + ",/tmp/" + libAWSJavaSdkCore + ",/tmp/" + libAWSJavaSdkSqs,
                 "--master",
                 "local",
                 script}, args);
@@ -118,8 +120,8 @@ public abstract class SparkIntegrationTest {
         AmazonSQS sqs = configureQueue();
         //Thread.sleep(30000);
         // act
-        ExecResult result = execSparkJob("/home/sqs_write.py",
-                "/home/sample.txt",
+        ExecResult result = execSparkJob("/tmp/sqs_write.py",
+                "/tmp/sample.txt",
                 "http://localstack:4566");
         // assert
         assertThat(result.getExitCode()).as("Spark job should execute with no errors").isZero();
@@ -132,8 +134,8 @@ public abstract class SparkIntegrationTest {
         // arrange
         AmazonSQS sqs = configureQueue();
         // act
-        ExecResult result = execSparkJob("/home/sqs_write.py",
-                "/home/multiline_sample.txt",
+        ExecResult result = execSparkJob("/tmp/sqs_write.py",
+                "/tmp/multiline_sample.txt",
                 "http://localstack:4566");
         // assert
         assertThat(result.getExitCode()).as("Spark job should execute with no errors").isZero();
@@ -146,8 +148,8 @@ public abstract class SparkIntegrationTest {
         // arrange
         AmazonSQS sqs = configureQueue();
         // act
-        ExecResult result = execSparkJob("/home/sqs_write.py",
-                "/home/large_sample.txt",
+        ExecResult result = execSparkJob("/tmp/sqs_write.py",
+                "/tmp/large_sample.txt",
                 "http://localstack:4566");
         // assert
         assertThat(result.getExitCode()).as("Spark job should execute fail").isNotZero();
@@ -164,8 +166,8 @@ public abstract class SparkIntegrationTest {
         attributes.put("MaximumMessageSize", Integer.toString(1024));
         sqs.setQueueAttributes(new SetQueueAttributesRequest(getHostAccessibleQueueUrl(sqs, "my-test"), attributes));
         // act
-        ExecResult result = execSparkJob("/home/sqs_write.py",
-                "/home/multiline_large_sample.txt",
+        ExecResult result = execSparkJob("/tmp/sqs_write.py",
+                "/tmp/multiline_large_sample.txt",
                 "http://localstack:4566");
         // assert
         assertThat(result.getExitCode()).as("Spark job should execute fail").isNotZero();
@@ -179,7 +181,7 @@ public abstract class SparkIntegrationTest {
         // arrange
         AmazonSQS sqs = configureQueue(true);
         // act
-        ExecResult result = execSparkJob("/home/sqs_write_with_groupid.py",
+        ExecResult result = execSparkJob("/tmp/sqs_write_with_groupid.py",
                 "http://localstack:4566");
         // assert
         assertThat(result.getExitCode()).as("Spark job should execute with no errors").isZero();
@@ -193,7 +195,7 @@ public abstract class SparkIntegrationTest {
         // arrange
         AmazonSQS sqs = configureQueue();
         // act
-        ExecResult result = execSparkJob("/home/sqs_write_with_msgattribs.py",
+        ExecResult result = execSparkJob("/tmp/sqs_write_with_msgattribs.py",
                 "http://localstack:4566");
         // assert
         assertThat(result.getExitCode()).as("Spark job should execute with no errors").isZero();
