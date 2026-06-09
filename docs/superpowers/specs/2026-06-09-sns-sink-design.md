@@ -43,7 +43,7 @@ These were settled during brainstorming:
 | 4 | Batching | `publishBatch`, mirroring SQS; AWS SDK bump required; cap at 10 entries/call |
 | 5 | FIFO | `group_id` + `dedup_id` columns (full FIFO coverage) |
 | 6 | Testing | Unit tests + full integration across all supported Spark versions |
-| 7 | Spark 4.0 | Support Spark 4.0 (Java 17, Scala 2.13). SNS sink uses the modern `WriteBuilder.build()` → `Write.toBatch()` API; single Java-8 artifact serves both 3.x and 4.0 |
+| 7 | Spark 4.0 | Support Spark 4.0 (Java 17, Scala 2.13). SNS sink uses the modern `WriteBuilder.build()` → `Write.toBatch()` API and therefore targets **Spark 3.2+** (drops 3.1.x — its runtime has no `Write` class); single Java-8 artifact serves 3.2 through 4.0. SQS keeps its existing 3.1.2+ coverage |
 
 ## 1. Public API (caller-facing contract)
 
@@ -128,9 +128,11 @@ on both Spark 3.x and 4.0, rather than cross-building:
   `spark-*_2.12:3.3.2` (`compileOnly` / `implementation`). The same jar is submitted to both
   Scala 2.12 (3.x) and Scala 2.13 (4.0) clusters. No cross-build, no `_2.13` variant.
 - **Constraint this imposes** — the sink may only use DataSource V2 Java APIs present in **both**
-  3.x and 4.0. The new SNS classes use the modern `build()` → `Write.toBatch()` form (valid since
-  3.2), which satisfies this. The Spark 4.0 integration test (§5) is the proof that the single jar
-  works end-to-end on the 4.0 runtime.
+  3.2+ and 4.0. The new SNS classes use the modern `build()` → `Write.toBatch()` form (valid since
+  3.2), which satisfies this. Note this sets the SNS sink's floor at **Spark 3.2** — the `Write`
+  interface does not exist on 3.1.x, so SNS does not support Spark 3.1.x (SQS, which uses the older
+  `buildForBatch()`, still does). The Spark 4.0 integration test (§5) is the proof that the single
+  jar works end-to-end on the 4.0 runtime.
 - **AWS SDK on Java 17** — the integration test must confirm the AWS SDK v1 `1.12.x` jars load
   cleanly under the Java 17 runtime inside the Spark 4.0 container.
 
@@ -146,14 +148,15 @@ on both Spark 3.x and 4.0, rather than cross-building:
 
 **Integration (Docker / Testcontainers, all three Spark versions):**
 
-- New `SnsSparkIntegrationTest` base class plus `Spark3_1_2` / `Spark3_3_2` / `Spark3_5_1` /
-  `Spark4_0_0` subclasses, mirroring the SQS integration-test pattern (one subclass per
-  `bitnami/spark` image).
-- **Spark 4.0 coverage** — add a `Spark4_0_0IntegrationTest` subclass to **both** the SQS and the
-  SNS integration-test bases, using a `bitnami/spark:4.0.x` image (runs Scala 2.13 on Java 17).
-  These tests are the actual proof that the single Java-8 artifact works on the 4.0 runtime, and
-  they will reveal whether the SQS sink's deprecated `buildForBatch()` still functions on 4.0
-  (see §7).
+- New `SnsSparkIntegrationTest` base class plus `Spark3_3_2` / `Spark3_5_1` / `Spark4_0_0`
+  subclasses, mirroring the SQS integration-test pattern (one subclass per `bitnami/spark` image).
+  **No `Spark3_1_2` subclass for SNS** — the modern write API the SNS sink uses does not exist on
+  the Spark 3.1.x runtime (see §7), so SNS targets Spark 3.2+.
+- **Spark 4.0 coverage** — add a `Spark4_0_0IntegrationTest` subclass to **both** the SQS base
+  (giving SQS four subclasses: 3.1.2 / 3.3.2 / 3.5.1 / 4.0.0) and the SNS base (giving SNS three:
+  3.3.2 / 3.5.1 / 4.0.0), using a `bitnami/spark:4.0.x` image (runs Scala 2.13 on Java 17). These
+  tests are the actual proof that the single Java-8 artifact works on the 4.0 runtime, and the SQS
+  one reveals whether the SQS sink's deprecated `buildForBatch()` still functions on 4.0 (see §7).
 - LocalStack started with `SNS` + `SQS`. Verification pattern: create an SNS topic, subscribe an
   SQS queue to it with raw message delivery, run the PySpark job, then read the queue to assert
   what arrived (body, attributes, FIFO group/dedup).
