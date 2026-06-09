@@ -24,7 +24,11 @@ This spec adds a fully functional SNS sink, exposed as a separate `"sns"` format
 
 - **Publishing the artifact** to any Maven repository (internal or public). Out of scope;
   the existing `publishing {}` block is left untouched.
-- Refactoring or otherwise touching the existing SQS sink classes (zero-risk constraint).
+- Refactoring or otherwise touching the existing SQS sink classes (zero-risk constraint),
+  **with one conditional exception**: if the Spark 4.0 integration test proves the SQS sink's
+  deprecated `WriteBuilder.buildForBatch()` path no longer works on 4.0, a minimal,
+  backward-compatible migration of `SQSSinkWriteBuilder` to the `build()` → `Write.toBatch()`
+  form is in scope (see §7). No behavioral change, gated on the test result.
 - Wiring the existing SQS `Service` enum to anything. It stays as-is.
 
 ## Design Decisions
@@ -38,7 +42,8 @@ These were settled during brainstorming:
 | 3 | Topic identification | `topicArn` option (full ARN); only `sns:Publish` IAM needed |
 | 4 | Batching | `publishBatch`, mirroring SQS; AWS SDK bump required; cap at 10 entries/call |
 | 5 | FIFO | `group_id` + `dedup_id` columns (full FIFO coverage) |
-| 6 | Testing | Unit tests + full integration across all three Spark versions |
+| 6 | Testing | Unit tests + full integration across all supported Spark versions |
+| 7 | Spark 4.0 | Support Spark 4.0 (Java 17, Scala 2.13). SNS sink uses the modern `WriteBuilder.build()` → `Write.toBatch()` API; single Java-8 artifact serves both 3.x and 4.0 |
 
 ## 1. Public API (caller-facing contract)
 
@@ -70,7 +75,8 @@ The SQS package is **not modified**.
 |-------|------|
 | `SNSSinkProvider` | `TableProvider` + `DataSourceRegister`; short name `"sns"`; `inferSchema` declares `value:string`; `supportsExternalMetadata() = true` |
 | `SNSSinkTable` | `SupportsWrite`; advertises `BATCH_WRITE` only; `name() = "AWS-SNS"` |
-| `SNSSinkWriteBuilder` | reads `option(...)`s; resolves the four column indices by name (`value` required; `msg_attributes`/`group_id`/`dedup_id` optional → `-1` when absent); builds `SNSSinkOptions` |
+| `SNSSinkWriteBuilder` | reads `option(...)`s; resolves the four column indices by name (`value` required; `msg_attributes`/`group_id`/`dedup_id` optional → `-1` when absent); builds `SNSSinkOptions`. Implements the **modern** `WriteBuilder.build(): Write` (not the deprecated `buildForBatch()`) so the sink is valid on Spark 3.2+ through 4.0 |
+| `SNSSinkWrite` | `Write`; `toBatch()` returns `SNSSinkBatchWrite`. This is the one structural divergence from the SQS chain (which has no `Write` class) — it exists to use the non-deprecated write API that Spark 4.0 requires |
 | `SNSSinkBatchWrite` | `BatchWrite`; `commit()`/`abort()` are deliberate no-ops (non-atomic) |
 | `SNSSinkDataWriterFactory` | per-partition on executors; builds `AmazonSNS` (endpoint config for LocalStack, else region); passes `topicArn` straight through — **no resolution call** (unlike SQS's `GetQueueUrl`) |
 | `SNSSinkDataWriter` | buffers `PublishBatchRequestEntry`; flushes via `publishBatch` |
@@ -109,6 +115,25 @@ com.fabiogouw.spark.awsmessaging.sns.SNSSinkProvider
 - **Add** `implementation 'com.amazonaws:aws-java-sdk-sns'`. The `copyToLib` task stages its
   jar under `build/libs/deps/` automatically (it copies `runtimeClasspath`).
 
+### Spark 4.0 compatibility (single-artifact strategy)
+
+Spark 4.0 changes the runtime baseline: **Java 17 minimum** (drops Java 8/11) and
+**Scala 2.13 only** (drops 2.12). The strategy is to keep shipping **one artifact** that runs
+on both Spark 3.x and 4.0, rather than cross-building:
+
+- **Java bytecode** — keep `options.release = 8`. A Java-8 classfile loads and runs unmodified on
+  the Java 17 JVM that Spark 4.0 uses, and Java 8 is still needed for Spark 3.x. No change.
+- **Scala** — the library is **pure Java**; the published jar contains no Scala, so Spark's Scala
+  binary version is irrelevant to the artifact. Compile-time Spark dependencies stay at
+  `spark-*_2.12:3.3.2` (`compileOnly` / `implementation`). The same jar is submitted to both
+  Scala 2.12 (3.x) and Scala 2.13 (4.0) clusters. No cross-build, no `_2.13` variant.
+- **Constraint this imposes** — the sink may only use DataSource V2 Java APIs present in **both**
+  3.x and 4.0. The new SNS classes use the modern `build()` → `Write.toBatch()` form (valid since
+  3.2), which satisfies this. The Spark 4.0 integration test (§5) is the proof that the single jar
+  works end-to-end on the 4.0 runtime.
+- **AWS SDK on Java 17** — the integration test must confirm the AWS SDK v1 `1.12.x` jars load
+  cleanly under the Java 17 runtime inside the Spark 4.0 container.
+
 ## 5. Testing
 
 **Unit (no Docker):**
@@ -121,8 +146,14 @@ com.fabiogouw.spark.awsmessaging.sns.SNSSinkProvider
 
 **Integration (Docker / Testcontainers, all three Spark versions):**
 
-- New `SnsSparkIntegrationTest` base class plus `Spark3_1_2` / `Spark3_3_2` / `Spark3_5_1`
-  subclasses, mirroring the SQS integration-test pattern (one subclass per `bitnami/spark` image).
+- New `SnsSparkIntegrationTest` base class plus `Spark3_1_2` / `Spark3_3_2` / `Spark3_5_1` /
+  `Spark4_0_0` subclasses, mirroring the SQS integration-test pattern (one subclass per
+  `bitnami/spark` image).
+- **Spark 4.0 coverage** — add a `Spark4_0_0IntegrationTest` subclass to **both** the SQS and the
+  SNS integration-test bases, using a `bitnami/spark:4.0.x` image (runs Scala 2.13 on Java 17).
+  These tests are the actual proof that the single Java-8 artifact works on the 4.0 runtime, and
+  they will reveal whether the SQS sink's deprecated `buildForBatch()` still functions on 4.0
+  (see §7).
 - LocalStack started with `SNS` + `SQS`. Verification pattern: create an SNS topic, subscribe an
   SQS queue to it with raw message delivery, run the PySpark job, then read the queue to assert
   what arrived (body, attributes, FIFO group/dedup).
@@ -141,10 +172,34 @@ com.fabiogouw.spark.awsmessaging.sns.SNSSinkProvider
 
 ## 6. Documentation
 
-- `README.md` — add an SNS usage section (format, options, column contract, IAM = `sns:Publish`).
+- `README.md` — add an SNS usage section (format, options, column contract, IAM = `sns:Publish`),
+  and note the supported Spark versions now include 4.0.
 - `CLAUDE.md` — flip the "SNS is not implemented" gotcha to document the now-functional SNS sink,
   its DataFrame contract, the `topicArn` option, the 10-entry batch cap, and the IAM requirement.
+  Also update the "Cross-Spark-version testing" note to list the Spark 4.0 subclass and record
+  the Java 17 / Scala 2.13 single-artifact strategy.
+
+## 7. Conditional SQS WriteBuilder migration (Spark 4.0)
+
+The existing `SQSSinkWriteBuilder` implements the **deprecated** `WriteBuilder.buildForBatch()`.
+The new SNS sink avoids this by using `build()` → `Write.toBatch()`. The SQS sink is otherwise
+out of scope, but its 4.0 compatibility is unverified here.
+
+- **If** the Spark 4.0 SQS integration test passes unchanged → no SQS code change; done.
+- **If** it fails because `buildForBatch()` is no longer honored on 4.0 → perform a minimal,
+  backward-compatible migration: `SQSSinkWriteBuilder.build()` returns a thin `SQSSinkWrite`
+  (`Write`) whose `toBatch()` returns the existing `SQSSinkBatchWrite`. No behavioral change, no
+  change to delivery semantics, and it remains valid on Spark 3.x (the API exists since 3.2).
+
+This keeps the "don't touch SQS" intent as the default and only expands scope if the runtime
+evidence demands it.
 
 ## Open Questions
 
-None outstanding. Publishing was explicitly removed from scope.
+- **Exact `bitnami/spark` 4.0 image tag** to pin for the integration test (e.g. `4.0.0` vs a
+  patch release). To be confirmed against available tags at implementation time.
+- **Does the SQS sink's `buildForBatch()` still work on Spark 4.0?** Resolved empirically by the
+  Spark 4.0 SQS integration test; drives whether §7's conditional migration is needed.
+- **AWS SDK v1 `1.12.x` under Java 17** — confirm the SDK jars load and run without
+  illegal-access / reflection issues inside the Spark 4.0 container.
+- Publishing remains explicitly out of scope.
