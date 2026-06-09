@@ -209,13 +209,20 @@ out of scope, but its 4.0 compatibility is unverified here.
 This keeps the "don't touch SQS" intent as the default and only expands scope if the runtime
 evidence demands it.
 
+> **Resolved (2026-06-09):** The SQS `apache/spark:4.0.0` integration test **passes unchanged** —
+> `buildForBatch()` is deprecated but still honored on Spark 4.0. **No SQS migration was needed;**
+> the SQS sink is untouched.
+
 ## Open Questions
 
 - ~~Exact `bitnami/spark` 4.0 image tag~~ — **Resolved:** `bitnami/spark` images were removed from
   Docker Hub (2025 Bitnami migration). Both suites now use `apache/spark:{3.4.4, 3.5.1, 4.0.0}`
   (see §5). `apache/spark:4.0.0` exists and is used for the 4.0 tests.
-- **Does the SQS sink's `buildForBatch()` still work on Spark 4.0?** Resolved empirically by the
-  Spark 4.0 SQS integration test; drives whether §7's conditional migration is needed.
-- **AWS SDK v1 `1.12.x` under Java 17** — confirm the SDK jars load and run without
-  illegal-access / reflection issues inside the Spark 4.0 container.
+- ~~Does the SQS sink's `buildForBatch()` still work on Spark 4.0?~~ **Resolved: yes** — the SQS
+  `apache/spark:4.0.0` integration test passes unchanged (see §7). No migration needed.
+- ~~AWS SDK v1 `1.12.x` under Java 17~~ **Resolved:** the SNS and SQS `apache/spark:4.0.0`
+  integration tests (Java 17 runtime) pass, confirming the SDK jars load and run fine.
+- **LocalStack pinned to `3.4.0`** — `localstack/localstack:latest` (2026.x) now requires a
+  license token (exits code 55). `3.4.0` runs SNS+SQS community services without a token.
+  Testcontainers bumped to `1.20.6` with a `docker-java.properties` (`api.version=1.41`) shim.
 - Publishing remains explicitly out of scope.
