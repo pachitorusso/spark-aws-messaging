@@ -6,6 +6,6 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 public class Spark3_5_1IntegrationTest extends SparkIntegrationTest {
 
     public Spark3_5_1IntegrationTest() {
-        super("bitnami/spark:3.5.1");
+        super("apache/spark:3.5.1");
     }
 }
